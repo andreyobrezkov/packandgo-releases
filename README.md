@@ -10,6 +10,10 @@ APKs, published automatically by CI on every update.
 
 📖 **[Read the user guide](https://andreyobrezkov.github.io/packandgo-releases/userguide/)** — a screen-by-screen tour of the app.
 
+## Content editor
+
+🧳 **[Open the content editor](https://andreyobrezkov.github.io/packandgo-releases/editor/)** — build and export shareable content packs (templates, categories, bags) right in the browser, then import the JSON into the app. Runs fully client-side; nothing is uploaded.
+
 ## Download
 
 **➡️ [Download the latest APK](https://github.com/andreyobrezkov/packandgo-releases/releases/download/latest/packandgo.apk)**
