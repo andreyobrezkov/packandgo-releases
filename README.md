@@ -6,6 +6,10 @@ Public download channel for **Pack & Go**, an offline packing-list app for Andro
 The source code lives in a private repository — this repo only hosts the built
 APKs, published automatically by CI on every update.
 
+## User guide
+
+📖 **[Read the user guide](https://andreyobrezkov.github.io/packandgo-releases/userguide/)** — a screen-by-screen tour of the app.
+
 ## Download
 
 **➡️ [Download the latest APK](https://github.com/andreyobrezkov/packandgo-releases/releases/download/latest/packandgo.apk)**
