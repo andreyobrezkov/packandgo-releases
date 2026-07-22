@@ -127,8 +127,12 @@
   .chip-lib .cname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip-lib .u { font-size: 11px; color: var(--muted); white-space: nowrap; }
   .chip-lib.inuse { border-color: var(--accent); }
+  .chip-lib.action { border-left: 3px solid var(--accent); }
   .chip-lib .add { border: none; background: var(--surface); padding: 1px 6px; }
   .badge-shared { font-size: 11px; color: var(--accent); font-weight: 700; white-space: nowrap; }
+  .badge-action { font-size: 11px; color: var(--accent); font-weight: 700; white-space: nowrap; }
+  /* Action rows have no quantity/group — dim the inert cells. */
+  tr.action-row td.qty input[disabled], tr.action-row td select[disabled] { opacity: 0.4; background: var(--surface); }
 </style>
 </head>
 <body>
@@ -187,7 +191,6 @@ const SEED_CATEGORIES = [
   { key: 'documents', ru: 'Документы', en: 'Documents' },
   { key: 'devices', ru: 'Устройства', en: 'Devices' },
   { key: 'food', ru: 'Еда', en: 'Food' },
-  { key: 'tasks', ru: 'Задачи', en: 'Tasks' },
   { key: 'misc', ru: 'Разное', en: 'Misc' },
 ];
 const BAG_KINDS = ['suitcase', 'backpack', 'trolley', 'duffel'];
@@ -234,7 +237,7 @@ const SEED_TEMPLATES = [
     { ru: 'Проездные документы', en: 'Travel documents', category: 'documents' },
     { ru: 'Визитки', en: 'Business cards', category: 'documents' },
     { ru: 'Косметичка', en: 'Toiletry bag', category: 'hygiene' },
-    { ru: 'Подготовить презентацию', en: 'Prepare the presentation', category: 'tasks' },
+    { ru: 'Подготовить презентацию', en: 'Prepare the presentation', isAction: true },
   ]},
   { id: 'cycling', ru: 'Велопоездка', en: 'Cycling trip', items: [
     { ru: 'Велосипедный рюкзак', en: 'Cycling backpack', category: 'misc' },
@@ -248,7 +251,7 @@ const SEED_TEMPLATES = [
     { ru: 'Пульсометр', en: 'Heart rate monitor', category: 'devices' },
     { ru: 'Портативный аккумулятор', en: 'Power bank', category: 'devices' },
     { ru: 'Экшн-камера', en: 'Action camera', emoji: '🎥', category: 'devices' },
-    { ru: 'Зарядить аккумуляторы', en: 'Charge the batteries', category: 'tasks' },
+    { ru: 'Зарядить аккумуляторы', en: 'Charge the batteries', isAction: true },
   ]},
   { id: 'cityWeekend', ru: 'Выходные в городе', en: 'City weekend', items: [
     { ru: 'Паспорт', en: 'Passport / ID', category: 'documents' },
@@ -258,7 +261,7 @@ const SEED_TEMPLATES = [
     { ru: 'Зарядка для телефона', en: 'Phone charger', emoji: '🔌', category: 'devices' },
     { ru: 'Пауэрбанк', en: 'Power bank', category: 'devices' },
     { ru: 'Наушники', en: 'Headphones', emoji: '🎧', category: 'devices' },
-    { ru: 'Забронировать отель', en: 'Book the hotel', category: 'tasks' },
+    { ru: 'Забронировать отель', en: 'Book the hotel', isAction: true },
   ]},
   { id: 'ski', ru: 'Горнолыжный отдых', en: 'Ski trip', items: [
     { ru: 'Горнолыжная куртка', en: 'Ski jacket', emoji: '🧥', category: 'clothes' },
@@ -270,7 +273,7 @@ const SEED_TEMPLATES = [
     { ru: 'Шлем', en: 'Helmet', category: 'misc' },
     { ru: 'Крем от загара', en: 'Sunscreen', emoji: '🧴', category: 'health' },
     { ru: 'Страховка', en: 'Insurance', category: 'documents' },
-    { ru: 'Купить ски-пасс', en: 'Buy the ski pass', category: 'tasks' },
+    { ru: 'Купить ски-пасс', en: 'Buy the ski pass', isAction: true },
   ]},
 ];
 
@@ -287,7 +290,8 @@ const $ = (sel) => document.querySelector(sel);
 // ---- State ---------------------------------------------------------------
 // categories: [{id,name,seedKey,sortOrder}]
 // bags:       [{id,name,kind,color,sortOrder}]
-// items:      [{id,name,emoji,quantity,categorySeedKey,required}]   (GLOBAL library)
+// items:      [{id,name,emoji,quantity,categorySeedKey,required,isAction}]  (GLOBAL library)
+//             an action (isAction) is a thing to DO — no quantity or group.
 // templates:  [{id,name,seedKey,sortOrder, itemIds:[...] }]         (ordered refs)
 let state = { version: 2, categories: [], bags: [], items: [], templates: [] };
 let tab = 'templates';
@@ -319,7 +323,7 @@ function seedFrom(lang) {
       let id = idByName.get(key);
       if (!id) {
         id = uid();
-        items.push({ id, name, emoji: it.emoji || '', quantity: it.quantity || 1, categorySeedKey: it.category || '', required: !!it.required });
+        items.push({ id, name, emoji: it.emoji || '', quantity: it.quantity || 1, categorySeedKey: it.category || '', required: !!it.required, isAction: !!it.isAction });
         idByName.set(key, id);
       }
       return id;
@@ -349,7 +353,7 @@ function loadFromJson(text) {
 
   const items = (data.templateItems || []).map((it) => ({
     id: it.id || uid(), name: it.name || '', emoji: it.emoji || '', quantity: it.quantity || 1,
-    categorySeedKey: it.categorySeedKey || '', required: !!it.required,
+    categorySeedKey: it.categorySeedKey || '', required: !!it.required, isAction: !!it.isAction,
   }));
   const known = new Set(items.map((it) => it.id));
   const linksByTemplate = {};
@@ -377,7 +381,7 @@ function migrateV1(old) {
       let id = idByName.get(key);
       if (!id) {
         id = it.id || uid();
-        items.push({ id, name: it.name || '', emoji: it.emoji || '', quantity: it.quantity || 1, categorySeedKey: it.categorySeedKey || '', required: !!it.required });
+        items.push({ id, name: it.name || '', emoji: it.emoji || '', quantity: it.quantity || 1, categorySeedKey: it.categorySeedKey || '', required: !!it.required, isAction: !!it.isAction });
         idByName.set(key, id);
       }
       return id;
@@ -398,7 +402,10 @@ function buildPack() {
   state.templates.forEach((t) => t.itemIds.forEach((id) => used.add(id)));
   const templateItems = state.items.filter((it) => used.has(it.id)).map((it) => ({
     id: it.id, name: it.name.trim(), emoji: (it.emoji || '').trim() || null,
-    quantity: Number(it.quantity) || 1, categorySeedKey: it.categorySeedKey || null, required: !!it.required,
+    // Actions carry no quantity or group — mirror the app's normalize on import.
+    quantity: it.isAction ? 1 : (Number(it.quantity) || 1),
+    categorySeedKey: it.isAction ? null : (it.categorySeedKey || null),
+    required: !!it.required, isAction: !!it.isAction,
   }));
   const templates = [];
   const templateItemLinks = [];
@@ -460,7 +467,7 @@ function linkItem(templateId, itemId) {
 }
 /** Create a fresh library item and (optionally) link it to a template. */
 function newItem(templateId) {
-  const it = { id: uid(), name: '', emoji: '', quantity: 1, categorySeedKey: '', required: false };
+  const it = { id: uid(), name: '', emoji: '', quantity: 1, categorySeedKey: '', required: false, isAction: false };
   state.items.push(it);
   if (templateId) linkItem(templateId, it.id);
   return it.id;
@@ -485,6 +492,7 @@ function helpBox() {
     + '<strong>Settings → “Import templates from file”</strong> (replaces templates &amp; updates groups/bags; your trip lists are never touched).'
     + '<ol><li><strong>Groups</strong> match items by a <code>key</code> (e.g. <code>clothes</code>). Keep keys stable.</li>'
     + '<li>Drag the <code>⠿</code> handle to reorder items inside a template; the <code>✕</code> removes it from that template only.</li>'
+    + '<li>Tick <strong>Act.</strong> to make an item an <em>action</em> — a thing to <em>do</em> before the trip (no bag, quantity or group). It shows in the app’s Actions tab.</li>'
     + '<li>Delete an item for good on the <strong>Item library</strong> tab.</li></ol></div>';
 }
 
@@ -509,12 +517,14 @@ function itemRow(it, opts) {
       + '<td class="center"><button class="icon" data-unlink="' + it.id + '" title="Remove from this template">✕</button></td>'
     : '<td class="center muted" title="Templates using this item">' + use + '</td>'
       + '<td class="center"><button class="icon danger" data-idel="' + it.id + '" title="Delete from library">✕</button></td>';
-  return '<tr data-item="' + it.id + '"' + (opts.reorder ? ' data-ord-target="' + opts.index + '"' : '') + '>'
+  const act = !!it.isAction;
+  return '<tr data-item="' + it.id + '"' + (opts.reorder ? ' data-ord-target="' + opts.index + '"' : '') + (act ? ' class="action-row"' : '') + '>'
     + handle
     + '<td class="emoji"><input type="text" data-f="emoji" value="' + esc(it.emoji) + '" maxlength="4" /></td>'
-    + '<td><input type="text" data-f="name" value="' + esc(it.name) + '" placeholder="Item name" /></td>'
-    + '<td class="qty"><input type="number" data-f="quantity" min="1" value="' + esc(it.quantity) + '" /></td>'
-    + '<td><select data-f="categorySeedKey">' + groupOptions(it.categorySeedKey) + '</select></td>'
+    + '<td><input type="text" data-f="name" value="' + esc(it.name) + '" placeholder="' + (act ? 'Action (thing to do)' : 'Item name') + '" /></td>'
+    + '<td class="qty"><input type="number" data-f="quantity" min="1" value="' + esc(it.quantity) + '"' + (act ? ' disabled title="Actions have no quantity"' : '') + ' /></td>'
+    + '<td><select data-f="categorySeedKey"' + (act ? ' disabled title="Actions have no group"' : '') + '>' + groupOptions(act ? '' : it.categorySeedKey) + '</select></td>'
+    + '<td class="center"><input type="checkbox" data-f="isAction"' + (act ? ' checked' : '') + ' title="A thing to do before the trip (no bag, quantity or group)" /></td>'
     + '<td class="center"><input type="checkbox" data-f="required"' + (it.required ? ' checked' : '') + ' /></td>'
     + tail
     + '</tr>';
@@ -532,10 +542,11 @@ function libraryStrip() {
     .map((it) => {
       const here = inCurrent.has(it.id);
       const use = usageCount(it.id);
-      return '<span class="chip-lib' + (here ? ' inuse' : '') + '" draggable="true" data-drag-lib="' + it.id + '" '
-        + 'title="Drag onto a template. Used in ' + use + '">'
+      return '<span class="chip-lib' + (here ? ' inuse' : '') + (it.isAction ? ' action' : '') + '" draggable="true" data-drag-lib="' + it.id + '" '
+        + 'title="Drag onto a template. Used in ' + use + (it.isAction ? '. Action (thing to do)' : '') + '">'
         + (it.emoji ? esc(it.emoji) + ' ' : '')
         + '<span class="cname">' + esc(it.name || '(unnamed)') + '</span>'
+        + (it.isAction ? '<span class="badge-action">action</span>' : '')
         + '<span class="u">×' + use + '</span>'
         + (t && !here ? '<button class="add" data-addcur="' + it.id + '" title="Add to current template">＋</button>' : '')
         + '</span>';
@@ -587,7 +598,7 @@ function renderTemplates() {
         + '<button class="danger" id="delTemplate">Delete template</button></div>'
       + '<div class="body" id="tplDrop">'
       + (t.itemIds.length
-          ? '<table><thead><tr><th></th><th>Emoji</th><th>Name</th><th>Qty</th><th>Group</th><th>Req.</th><th></th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+          ? '<table><thead><tr><th></th><th>Emoji</th><th>Name</th><th>Qty</th><th>Group</th><th>Act.</th><th>Req.</th><th></th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
           : '<div class="empty">No items yet — drag from the library below, or add a new one.</div>')
       + '<div class="row" style="margin-top:12px"><button class="primary" id="addItem">+ New item</button>'
       + '<span class="muted" style="font-size:12px">Editing an item here also changes it in every other template that uses it.</span></div>'
@@ -629,7 +640,7 @@ function renderItems() {
     + 'Only items used by a template are exported.</span></div>'
     + '<div class="panel"><div class="body">'
     + (state.items.length
-        ? '<table><thead><tr><th>Emoji</th><th>Name</th><th>Qty</th><th>Group</th><th>Req.</th><th>Used</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+        ? '<table><thead><tr><th>Emoji</th><th>Name</th><th>Qty</th><th>Group</th><th>Act.</th><th>Req.</th><th>Used</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
         : '<div class="empty">No items. Add one to build your library.</div>')
     + '</div></div>';
 }
@@ -650,8 +661,9 @@ function renderGroups() {
   }).join('');
   return helpBox()
     + '<div class="toolbar"><button class="primary" id="addGroup">+ Add group</button>'
-    + '<span class="muted">The <strong>key</strong> is how items find their group — keep the 8 built-in keys '
-    + '(clothes, hygiene, health, documents, devices, food, tasks, misc) to match the app’s categories.</span></div>'
+    + '<span class="muted">The <strong>key</strong> is how items find their group — keep the 7 built-in keys '
+    + '(clothes, hygiene, health, documents, devices, food, misc) to match the app’s categories. '
+    + 'Things to <em>do</em> before a trip aren’t a group — mark them as actions with the <strong>Act.</strong> checkbox.</span></div>'
     + '<div class="panel"><div class="body">'
     + (state.categories.length
         ? '<table><thead><tr><th></th><th>Name</th><th>Key</th><th>Items</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
@@ -776,6 +788,8 @@ function wireItemFields() {
       if (!it) return;
       const f = el.dataset.f;
       it[f] = el.type === 'checkbox' ? el.checked : (f === 'quantity' ? Math.max(1, +el.value || 1) : el.value);
+      // Becoming an action drops quantity/group (mirrors the app's normalize).
+      if (f === 'isAction' && it.isAction) { it.quantity = 1; it.categorySeedKey = ''; }
       commit(); // re-render to sync usage counts, library chips and group tallies
     });
 }
