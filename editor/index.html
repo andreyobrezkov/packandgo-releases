@@ -133,11 +133,24 @@
   .badge-action { font-size: 11px; color: var(--accent); font-weight: 700; white-space: nowrap; }
   /* Action rows have no quantity/group — dim the inert cells. */
   tr.action-row td.qty input[disabled], tr.action-row td select[disabled] { opacity: 0.4; background: var(--surface); }
+  /* Claude bridge chip (only visible in connect mode) */
+  .bridge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 3px 2px 8px;
+    border: 1px solid var(--divider); font-size: 12px; }
+  .bridge.hidden { display: none; }
+  .bridge .dot { width: 8px; height: 8px; background: var(--muted); }
+  .bridge.on .dot { background: var(--ok); }
+  .bridge.err .dot { background: var(--danger); }
+  .bridge button { padding: 2px 6px; font-size: 12px; min-width: 0; }
 </style>
 </head>
 <body>
 <header>
   <h1>Pack&nbsp;<span class="accent">&amp;</span>&nbsp;Go <span class="muted" style="font-weight:400">Content Editor</span></h1>
+  <span id="bridge" class="bridge hidden">
+    <span class="dot"></span><span id="bridgeText"></span>
+    <button id="bridgeUndo" class="hidden" title="Undo Claude’s last change">Undo</button>
+    <button id="bridgeOff" title="Disconnect from Claude">✕</button>
+  </span>
   <div class="spacer"></div>
   <label class="inline">Seed language
     <select id="seedLang">
@@ -166,7 +179,8 @@
 "use strict";
 /*
  * Standalone content editor for the Pack & Go app. Runs by opening this file in
- * a browser — no build, no server. It edits a GLOBAL item library, the
+ * a browser — no build, no server (the optional "Claude bridge" section near the
+ * bottom talks to a local MCP server, and only when opened via its link). It edits a GLOBAL item library, the
  * templates that reuse those items (many-to-many, drag & drop to link), groups
  * (categories) and bags, then exports an app-compatible content pack JSON:
  *   { kind: "packandgo-content-pack", version: 1, categories, bags, templates,
@@ -303,6 +317,7 @@ let librarySort = 'name'; // Item library tab sort: 'name' | 'group' | 'used'
 function save() {
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
   setStatus('Saved locally · ' + new Date().toLocaleTimeString());
+  try { bridgeOnSave(); } catch (e) {}
 }
 function setStatus(msg) { $('#status').textContent = msg; }
 const itemById = (id) => state.items.find((x) => x.id === id);
@@ -493,7 +508,9 @@ function helpBox() {
     + '<ol><li><strong>Groups</strong> match items by a <code>key</code> (e.g. <code>clothes</code>). Keep keys stable.</li>'
     + '<li>Drag the <code>⠿</code> handle to reorder items inside a template; the <code>✕</code> removes it from that template only.</li>'
     + '<li>Tick <strong>Act.</strong> to make an item an <em>action</em> — a thing to <em>do</em> before the trip (no bag, quantity or group). It shows in the app’s Actions tab.</li>'
-    + '<li>Delete an item for good on the <strong>Item library</strong> tab.</li></ol></div>';
+    + '<li>Delete an item for good on the <strong>Item library</strong> tab.</li>'
+    + '<li><strong>Claude</strong> can edit this draft live: open the link it gives you (same computer only). '
+    + 'Its changes land here like your own; <strong>Undo</strong> in the header reverts the last one, <code>✕</code> disconnects.</li></ol></div>';
 }
 
 function groupOptions(selected) {
@@ -921,6 +938,227 @@ $('#btnReset').onclick = () => {
   state = { version: 2, categories: [], bags: [], items: [], templates: [] }; selectedTemplateId = null; commit();
 };
 
+// ---- Claude bridge -------------------------------------------------------
+// Optional live link to the Pack & Go MCP server running on THIS computer, so an
+// assistant can read this draft and add templates/items to it. Inert unless the
+// page is opened with `#connect=<port>.<token>` — a link the assistant hands out.
+// All traffic goes to http://127.0.0.1:<port> only. Server side and protocol:
+// mcp-server/src/bridge.ts; the op format: mcp-server/src/editorPlan.ts.
+const BRIDGE_SS = 'packandgo-bridge';
+const bridge = { creds: null, session: null, gen: 0, everConnected: false, undo: null, applying: false,
+  lastJson: '', chip: { kind: 'off', text: '' } };
+let rev = 0; // bumped whenever the saved state actually changes while linked
+
+/* BRIDGE-OPS-BEGIN — keep identical in behaviour to applyEditorOps() in
+   mcp-server/src/editorPlan.ts; mcp-server/test/editorOps.test.ts runs both. */
+function bridgeApplyOps(draft, ops) {
+  const need = (v, what) => { if (v === undefined) throw new Error('Unknown ' + what); return v; };
+  const qty = (q) => Math.max(1, Math.floor(Number(q)) || 1);
+  ops.forEach((op) => {
+    switch (op.op) {
+      case 'addGroup':
+        if (draft.categories.some((c) => c.id === op.group.id)) return;
+        draft.categories.push({ id: op.group.id, name: op.group.name, seedKey: op.group.seedKey, sortOrder: draft.categories.length });
+        return;
+      case 'addBag':
+        if (draft.bags.some((b) => b.id === op.bag.id)) return;
+        draft.bags.push({ id: op.bag.id, name: op.bag.name, kind: op.bag.kind, color: op.bag.color, sortOrder: draft.bags.length });
+        return;
+      case 'setBag': {
+        const bag = need(draft.bags.find((b) => b.id === op.id), 'bag ' + op.id);
+        if (op.set.color !== undefined) bag.color = op.set.color;
+        return;
+      }
+      case 'addItem': {
+        if (draft.items.some((it) => it.id === op.item.id)) return;
+        const act = !!op.item.isAction;
+        draft.items.push({ id: op.item.id, name: op.item.name, emoji: op.item.emoji || '',
+          quantity: act ? 1 : qty(op.item.quantity), categorySeedKey: act ? '' : (op.item.categorySeedKey || ''),
+          required: !!op.item.required, isAction: act });
+        return;
+      }
+      case 'setItem': {
+        const it = need(draft.items.find((x) => x.id === op.id), 'item ' + op.id);
+        const p = op.set;
+        if (p.name !== undefined) it.name = p.name;
+        if (p.emoji !== undefined) it.emoji = p.emoji || '';
+        if (p.quantity !== undefined) it.quantity = qty(p.quantity);
+        if (p.categorySeedKey !== undefined) it.categorySeedKey = p.categorySeedKey || '';
+        if (p.required !== undefined) it.required = !!p.required;
+        if (p.isAction !== undefined) it.isAction = !!p.isAction;
+        // Actions carry no quantity or group (mirrors the app's normalize).
+        if (it.isAction) { it.quantity = 1; it.categorySeedKey = ''; }
+        return;
+      }
+      case 'addTemplate':
+        if (draft.templates.some((t) => t.id === op.template.id)) return;
+        draft.templates.push({ id: op.template.id, name: op.template.name, seedKey: null, sortOrder: draft.templates.length, itemIds: [] });
+        return;
+      case 'setTemplate': {
+        const t = need(draft.templates.find((x) => x.id === op.id), 'template ' + op.id);
+        if (op.set.name !== undefined) t.name = op.set.name;
+        return;
+      }
+      case 'link': {
+        const t = need(draft.templates.find((x) => x.id === op.templateId), 'template ' + op.templateId);
+        need(draft.items.find((x) => x.id === op.itemId), 'item ' + op.itemId);
+        if (!t.itemIds.includes(op.itemId)) t.itemIds.push(op.itemId);
+        return;
+      }
+      case 'unlink': {
+        const t = need(draft.templates.find((x) => x.id === op.templateId), 'template ' + op.templateId);
+        t.itemIds = t.itemIds.filter((id) => id !== op.itemId);
+        return;
+      }
+      default:
+        throw new Error('Unknown op ' + op.op);
+    }
+  });
+  return draft;
+}
+/* BRIDGE-OPS-END */
+
+function bridgeChip(kind, text) {
+  if (kind) bridge.chip = { kind, text: text || '' };
+  const c = bridge.chip;
+  $('#bridge').className = 'bridge' + (c.kind === 'off' ? ' hidden' : c.kind === 'on' ? ' on' : c.kind === 'err' ? ' err' : '');
+  $('#bridgeText').textContent = c.text;
+  $('#bridgeUndo').classList.toggle('hidden', !bridge.undo);
+}
+function bridgeErr(code, message, data) { const e = new Error(message); e.code = code; e.data = data; return e; }
+
+function bridgePost(path, body, timeoutMs) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs || 10000);
+  return fetch('http://127.0.0.1:' + bridge.creds.port + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bridge.creds.token },
+    body: JSON.stringify(body),
+    signal: ctl.signal,
+  }).finally(() => clearTimeout(timer));
+}
+
+/** Called from save(): bump `rev` on every real change, so an edit the assistant planned
+ *  against an older copy is rejected as stale (and re-planned) instead of overwriting yours. */
+function bridgeOnSave() {
+  if (!bridge.creds) return;
+  const json = JSON.stringify(state);
+  if (json === bridge.lastJson) return; // e.g. only the selection changed
+  bridge.lastJson = json;
+  rev += 1;
+  if (!bridge.applying && bridge.undo) { bridge.undo = null; bridgeChip(); } // a manual edit ends the undo window
+}
+
+async function bridgeHandle(cmd) {
+  if (cmd.method === 'getState') return { rev, state };
+  if (cmd.method === 'applyOps') {
+    const p = cmd.params || {};
+    // The re-render below replaces the whole view; blur first so a half-typed field
+    // commits through its own onchange (that bumps rev → the server re-plans).
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && $('#app').contains(ae)) { ae.blur(); await new Promise((r) => setTimeout(r, 0)); }
+    if (p.baseRev !== rev) throw bridgeErr('stale', 'The editor changed since it was read.', { rev, state });
+    const before = state;
+    const next = bridgeApplyOps(JSON.parse(JSON.stringify(state)), p.ops || []);
+    bridge.applying = true;
+    try {
+      state = next;
+      bridge.undo = before;
+      if (p.focus && p.focus.templateId && state.templates.some((t) => t.id === p.focus.templateId)) {
+        tab = 'templates'; selectedTemplateId = p.focus.templateId;
+      }
+      commit();
+    } finally { bridge.applying = false; }
+    setStatus('Claude: ' + (p.label || 'applied changes'));
+    bridgeChip();
+    return { rev, state, issues: validate() };
+  }
+  throw bridgeErr('unknown_method', 'Unknown method ' + cmd.method);
+}
+
+function bridgeStop(kind, text) {
+  bridge.gen += 1; bridge.creds = null; bridge.session = null;
+  try { sessionStorage.removeItem(BRIDGE_SS); } catch (e) {}
+  bridgeChip(kind, text);
+}
+
+async function bridgeRun(gen) {
+  const alive = () => bridge.gen === gen && !!bridge.creds;
+  let failingSince = 0, fails = 0;
+  while (alive()) {
+    try {
+      if (!bridge.session) {
+        if (!fails) bridgeChip('wait', 'Connecting to Claude…');
+        const hello = await bridgePost('/bridge/hello', { protocol: 1, page: location.origin + location.pathname, rev });
+        if (!alive()) return;
+        if (hello.status === 401) return bridgeStop('err', 'Link expired — ask Claude for a new one');
+        if (hello.status === 403) return bridgeStop('err', 'This page is not allowed to connect to Claude');
+        if (!hello.ok) throw new Error('hello ' + hello.status);
+        bridge.session = (await hello.json()).session;
+        bridge.everConnected = true;
+        bridgeChip('on', 'Connected to Claude');
+      }
+      const res = await bridgePost('/bridge/poll', { session: bridge.session }, 35000);
+      if (!alive()) return;
+      failingSince = 0; fails = 0;
+      if (res.status === 204) continue;
+      if (res.status === 410) { bridge.session = null; continue; } // server forgot us → say hello again
+      if (res.status === 409) return bridgeStop('err', 'Claude is linked to another tab');
+      if (res.status === 401) return bridgeStop('err', 'Link expired — ask Claude for a new one');
+      if (!res.ok) throw new Error('poll ' + res.status);
+      const cmd = await res.json();
+      const session = bridge.session;
+      let reply;
+      try { reply = { session, id: cmd.id, ok: true, result: await bridgeHandle(cmd) }; }
+      catch (e) { reply = { session, id: cmd.id, ok: false, error: { code: e.code || 'editor_error', message: String(e.message || e), data: e.data } }; }
+      if (!alive()) return;
+      await bridgePost('/bridge/reply', reply);
+    } catch (e) {
+      if (!alive()) return;
+      fails += 1;
+      if (!failingSince) failingSince = Date.now();
+      if (Date.now() - failingSince > 120000) return bridgeStop('err', 'Claude is not reachable — open a new link to reconnect');
+      bridgeChip('wait', bridge.everConnected ? 'Reconnecting to Claude…'
+        : 'Cannot reach Claude yet — retrying (allow local network access if the browser asks)');
+      await new Promise((r) => setTimeout(r, fails === 1 ? 1000 : fails === 2 ? 2000 : 5000));
+    }
+  }
+}
+
+function bridgeStart(creds) {
+  bridge.gen += 1; bridge.creds = creds; bridge.session = null; bridge.everConnected = false;
+  bridge.lastJson = JSON.stringify(state);
+  rev = Math.max(rev + 1, Date.now()); // never repeats across reloads, so an old plan can't match a new page
+  bridgeRun(bridge.gen);
+}
+/** Pick up `#connect=<port>.<token>` (and drop it from the address bar), or resume after a reload. */
+function bridgeReadHash() {
+  const m = /^#connect=(\d{2,5})\.([A-Za-z0-9_-]{16,})$/.exec(location.hash);
+  if (m) {
+    const creds = { port: +m[1], token: m[2] };
+    try { sessionStorage.setItem(BRIDGE_SS, JSON.stringify(creds)); } catch (e) {}
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    bridgeStart(creds);
+    return;
+  }
+  if (bridge.creds) return;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(BRIDGE_SS) || 'null');
+    if (saved && saved.port && saved.token) bridgeStart(saved);
+  } catch (e) {}
+}
+window.addEventListener('hashchange', bridgeReadHash);
+$('#bridgeOff').onclick = () => {
+  if (bridge.creds && bridge.session) bridgePost('/bridge/bye', { session: bridge.session }, 2000).catch(() => {});
+  bridgeStop('off', '');
+};
+$('#bridgeUndo').onclick = () => {
+  if (!bridge.undo) return;
+  state = bridge.undo; bridge.undo = null;
+  if (!state.templates.some((t) => t.id === selectedTemplateId)) selectedTemplateId = state.templates[0] ? state.templates[0].id : null;
+  commit(); setStatus('Undid Claude’s last change'); bridgeChip();
+};
+
 // ---- Boot ----------------------------------------------------------------
 (function boot() {
   const saved = localStorage.getItem(LS_KEY);
@@ -936,6 +1174,7 @@ $('#btnReset').onclick = () => {
   selectedTemplateId = state.templates && state.templates[0] ? state.templates[0].id : null;
   render();
   setStatus(saved ? 'Restored local draft' : 'Started from built-in seeds');
+  bridgeReadHash();
 })();
 </script>
 </body>
