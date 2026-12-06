@@ -960,6 +960,13 @@ function bridgeApplyOps(draft, ops) {
         if (draft.categories.some((c) => c.id === op.group.id)) return;
         draft.categories.push({ id: op.group.id, name: op.group.name, seedKey: op.group.seedKey, sortOrder: draft.categories.length });
         return;
+      case 'renameGroup': {
+        // The key comes along so it stays put (an empty key field would re-derive it from the new name).
+        const g = need(draft.categories.find((c) => c.id === op.id), 'group ' + op.id);
+        g.name = op.name;
+        g.seedKey = op.seedKey;
+        return;
+      }
       case 'addBag':
         if (draft.bags.some((b) => b.id === op.bag.id)) return;
         draft.bags.push({ id: op.bag.id, name: op.bag.name, kind: op.bag.kind, color: op.bag.color, sortOrder: draft.bags.length });
@@ -967,6 +974,11 @@ function bridgeApplyOps(draft, ops) {
       case 'setBag': {
         const bag = need(draft.bags.find((b) => b.id === op.id), 'bag ' + op.id);
         if (op.set.color !== undefined) bag.color = op.set.color;
+        return;
+      }
+      case 'renameBag': {
+        const bag = need(draft.bags.find((b) => b.id === op.id), 'bag ' + op.id);
+        bag.name = op.name;
         return;
       }
       case 'addItem': {
